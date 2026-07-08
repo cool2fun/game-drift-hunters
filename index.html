@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Drift Hunters</title>
+    <style>
+      :root {
+        --border: #232838; --text: #e8ebf2; --muted: #8b93a7;
+        --accent: #22d3ee; --accent-2: #06b6d4; --radius: 14px;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+      body { display: flex; color: var(--text); font-family: system-ui, -apple-system, sans-serif; }
+      .player { flex: 1; display: flex; min-height: 0; }
+      .frame { display: flex; flex-direction: column; width: 100%; height: 100%; }
+      .stage { position: relative; flex: 1; min-height: 0; background: #000; border-radius: var(--radius); overflow: hidden; }
+      #gameContainer { position: absolute; background: transparent !important; }
+      #gameContainer canvas { position: absolute; }
+      .overlay { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: radial-gradient(600px 300px at 50% 50%, #0d1622 0%, #000 70%); }
+      .start-btn { display: inline-flex; align-items: center; gap: 12px; padding: 16px 34px; font: 700 1.05rem system-ui, sans-serif; letter-spacing: 0.08em; color: #fff; text-transform: uppercase; background: linear-gradient(137deg, #cb8317, #9f2121); border: none; border-radius: 86px; cursor: pointer; box-shadow: 0 10px 30px -8px #3c5685; transition: transform .18s ease, filter .18s ease; }
+      .start-btn:hover { transform: translateY(-2px); filter: brightness(1.08); }
+      .start-btn svg { width: 20px; height: 20px; }
+      .status { position: absolute; inset: 0; z-index: 4; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); font-size: .95rem; letter-spacing: .05em; }
+      .status.show { display: flex; }
+      .bar { width: min(58%, 320px); height: 8px; background: #1b2030; border-radius: 99px; overflow: hidden; }
+      .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #cb8317, #df3e17); transition: width .15s ease; }
+      .bar.indeterminate > i { width: 40%; animation: slide 1.1s ease-in-out infinite; }
+      @keyframes slide { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+      .controls { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 8px 10px; background: transparent; }
+      .ctrl { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; font: 600 .9rem system-ui, sans-serif; letter-spacing: .04em; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; transition: background .16s ease, border-color .16s ease, color .16s ease; }
+      .ctrl:hover { background: #1b2030; border-color: var(--accent-2); color: #fff; }
+      .ctrl:disabled { opacity: .4; cursor: not-allowed; }
+      .ctrl svg { width: 18px; height: 18px; }
+      .ctrl--primary { color: #df3e17; border-color: #df3e17; }
+      .ctrl--primary:hover { background: rgba(223,62,23,0.12); border-color: #df3e17; color: #ff6a45; }
+      .player:fullscreen { background: #000; }
+      .player.expanded { position: fixed; inset: 0; z-index: 2147483647; background: #000; }
+      .player.expanded .frame, .player.expanded .stage { border-radius: 0; }
+    </style>
+  </head>
+  <body>
+    <div class="player" id="player">
+      <div class="frame">
+        <div class="stage" id="stage">
+          <div id="gameContainer"></div>
+          <div class="status" id="status">
+            <div class="bar" id="bar"><i id="bar-fill"></i></div>
+            <span id="status-text">Loading…</span>
+          </div>
+          <div class="overlay" id="overlay">
+            <button class="start-btn" type="button" id="start-btn">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Click to Play
+            </button>
+          </div>
+        </div>
+        <div class="controls">
+          <button class="ctrl ctrl--primary" type="button" id="fs-btn" title="Fullscreen" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>
+            <span>Fullscreen</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- UnityLoader (asm.js build) served from jsDelivr -->
+    <script src="https://cdn.jsdelivr.net/gh/cool2fun/game-drift-hunters@master/UnityLoader.js"></script>
+    <script>
+      var CDN_BASE = "https://cdn.jsdelivr.net/gh/cool2fun/game-drift-hunters@master/";
+
+      var player = document.getElementById("player");
+      var stage = document.getElementById("stage");
+      var overlay = document.getElementById("overlay");
+      var statusEl = document.getElementById("status");
+      var statusText = document.getElementById("status-text");
+      var bar = document.getElementById("bar");
+      var barFill = document.getElementById("bar-fill");
+      var startBtn = document.getElementById("start-btn");
+      var fsBtn = document.getElementById("fs-btn");
+      var booted = false, safetyTimer = 0;
+
+      function setStatus(t) { statusText.textContent = t; }
+
+      startBtn.addEventListener("click", start);
+      fsBtn.addEventListener("click", toggleExpand);
+
+      // Fetch all parts and return one concatenated Uint8Array. onEach() fires
+      // once per resolved part so the progress bar can advance.
+      async function assembleBuffer(parts, onEach) {
+        var buffers = await Promise.all(
+          parts.map(function (p) {
+            return fetch(CDN_BASE + p).then(function (r) {
+              if (!r.ok) throw new Error("part " + p + " -> HTTP " + r.status);
+              return r.arrayBuffer();
+            }).then(function (buf) { if (onEach) onEach(); return buf; });
+          })
+        );
+        var total = buffers.reduce(function (n, b) { return n + b.byteLength; }, 0);
+        var out = new Uint8Array(total);
+        var off = 0;
+        buffers.forEach(function (b) { out.set(new Uint8Array(b), off); off += b.byteLength; });
+        return out;
+      }
+
+      async function bootGame() {
+        setStatus("Fetching manifest…");
+        bar.classList.add("indeterminate");
+        var manifest = await fetch(CDN_BASE + "parts-manifest.json").then(function (r) { return r.json(); });
+        var config = await fetch(CDN_BASE + "dh.json").then(function (r) { return r.json(); });
+
+        var dataParts = manifest["dh.data.unityweb"];
+        var totalParts = dataParts.length, doneParts = 0;
+        bar.classList.remove("indeterminate");
+        function tick() {
+          doneParts++;
+          var pct = Math.round(doneParts / totalParts * 100);
+          barFill.style.width = pct + "%";
+          setStatus("Downloading… " + pct + "%");
+        }
+
+        // DATA: split into 7 parts. UnityLoader XHR-downloads dataUrl
+        // unconditionally, so assembling the bytes into a blob: URL works.
+        var dataBuf = await assembleBuffer(dataParts, tick);
+        config.dataUrl = URL.createObjectURL(new Blob([dataBuf], { type: "application/octet-stream" }));
+
+        // ASM code/memory/framework are not split (each < 20MB); they end with
+        // ".unityweb" so UnityLoader XHR-downloads them — serve straight from CDN.
+        config.asmCodeUrl = CDN_BASE + config.asmCodeUrl;
+        config.asmMemoryUrl = CDN_BASE + config.asmMemoryUrl;
+        config.asmFrameworkUrl = CDN_BASE + config.asmFrameworkUrl;
+
+        barFill.style.width = "100%";
+        setStatus("Starting…");
+        var configUrl = "data:application/json," + encodeURIComponent(JSON.stringify(config));
+        window.gameInstance = UnityLoader.instantiate("gameContainer", configUrl, {
+          onProgress: function (inst, progress) {
+            var pct = Math.round(progress * 100);
+            setStatus(progress < 1 ? "Starting… " + pct + "%" : "Ready");
+            if (progress === 1) hideStatus();
+          }
+        });
+        // Safety net: never leave the overlay covering the canvas if onProgress
+        // never reports completion for some reason.
+        safetyTimer = setTimeout(hideStatus, 45000);
+      }
+
+      function hideStatus() {
+        clearTimeout(safetyTimer);
+        setTimeout(function () { statusEl.classList.remove("show"); onResize(); }, 400);
+      }
+
+      async function start() {
+        if (booted) return;
+        booted = true;
+        overlay.style.display = "none";
+        statusEl.classList.add("show");
+        setStatus("Loading…");
+        // Fullscreen can be used as soon as the stage is live.
+        fsBtn.disabled = false;
+        try {
+          await bootGame();
+        } catch (err) {
+          bar.classList.remove("indeterminate");
+          setStatus("Load error: " + (err && err.message ? err.message : err));
+        }
+      }
+
+      // Drift Hunters fills the whole stage (no fixed aspect ratio in its build).
+      function onResize() {
+        if (!window.gameInstance || !window.gameInstance.Module) return;
+        var canvas = window.gameInstance.Module.canvas;
+        var container = window.gameInstance.container;
+        if (!canvas || !container) return;
+        var sw = stage.clientWidth, sh = stage.clientHeight;
+        container.style.width = canvas.style.width = sw + "px";
+        container.style.height = canvas.style.height = sh + "px";
+        container.style.left = "0px";
+        container.style.top = "0px";
+      }
+      window.addEventListener("resize", onResize);
+      setInterval(onResize, 500);
+
+      // Fullscreen: prefer the real Fullscreen API on the player, fall back to a
+      // fixed-position "expanded" layer when it is blocked/unsupported.
+      function toggleExpand() {
+        if (player.classList.contains("expanded")) { setExpand(false); return; }
+        if (document.fullscreenElement) { document.exitFullscreen(); return; }
+        if (document.fullscreenEnabled && player.requestFullscreen) {
+          var p = player.requestFullscreen();
+          if (p && p.catch) p.catch(function () { setExpand(true); });
+        } else { setExpand(true); }
+      }
+      function setExpand(on) {
+        player.classList.toggle("expanded", on);
+        fsBtn.querySelector("span").textContent = on ? "Exit Fullscreen" : "Fullscreen";
+        setTimeout(onResize, 60);
+      }
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && player.classList.contains("expanded")) setExpand(false);
+      });
+      document.addEventListener("fullscreenchange", function () {
+        var on = !!document.fullscreenElement;
+        fsBtn.querySelector("span").textContent = on ? "Exit Fullscreen" : "Fullscreen";
+        setTimeout(onResize, 60);
+      });
+    </script>
+  </body>
+</html>
